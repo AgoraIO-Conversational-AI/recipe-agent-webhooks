@@ -73,9 +73,19 @@ export async function resetWebhooks(): Promise<void> {
   await fetch('/api/webhooks/reset', { method: 'POST' })
 }
 
-export function webhookEventName(eventType: number | null): string {
-  if (eventType === 101) return 'Agent started'
-  if (eventType === 102) return 'Agent stopped'
+// V3 Platform notification event types (mirrors server/src/webhooks.py).
+const WEBHOOK_EVENT_NAMES: Record<number, string> = {
+  1001: 'Session state changed',
+  1002: 'Session transcripts',
+  1003: 'Session errors',
+  1004: 'Turns finished',
+  1101: 'RTC token expiring',
+}
+
+export function webhookEventName(eventType: number | null, payload?: Record<string, unknown>): string {
+  const status = payload?.status
+  if (eventType === 1001 && typeof status === 'string' && status) return `Session ${status}`
+  if (eventType != null && WEBHOOK_EVENT_NAMES[eventType]) return WEBHOOK_EVENT_NAMES[eventType]
   return eventType == null ? 'Event' : `Event ${eventType}`
 }
 

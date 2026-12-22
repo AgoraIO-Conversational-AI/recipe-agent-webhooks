@@ -14,19 +14,26 @@ the browser tab that started it — your own session's rows are highlighted.
 
 Fully **zero provider-key** — OpenAI is Agora-managed (no `OPENAI_API_KEY`
 required unless you bring your own account). The optional
-`AGORA_NOTIFICATION_SECRET` is an **Agora-side** NCS secret, not an LLM key.
+`AGORA_NOTIFICATION_SECRET` is an **Agora-side** webhook signing secret, not an LLM key.
+
+> Looking for the V2 engine version? See the `v2` branch.
 
 **Pipeline:** `DeepgramSTT(nova-3, en)` → `OpenAI` (managed, keyless) → `MiniMaxTTS`
-plus `.with_labels({"recipe": "webhooks", "session": ...})`.
+plus `labels={"recipe": "webhooks", "session": ...}` on the session.
 
 **Receiver endpoints (backend):**
 - `POST /ncsNotify` — Agora NCS callback target (verify-if-secret-set, then store + fan-out).
 - `GET /webhooks/stream` — SSE: replays recent events, then streams new ones live.
 - `POST /webhooks/reset` — clears the stored events.
 
-**Webhook event types surfaced:**
-- `101` — Agent started (joined)
-- `102` — Agent stopped (left; includes a leave reason where Agora provides one)
+**Webhook event types surfaced (V3 Platform, product ID `23`):**
+- `1001` — Session state changed, shown as **Session `<status>`** (e.g. Session
+  running when the agent joins, Session stopped when it leaves; `message` carries
+  details where Agora provides them)
+- `1002` — Session transcripts
+- `1003` — Session errors
+- `1004` — Turns finished
+- `1101` — RTC token expiring
 
 > **Note:** received NCS payloads can contain transcript or error data. The
 > SQLite store defaults to `server/webhooks.db` locally, is gitignored, and a
@@ -40,7 +47,7 @@ plus `.with_labels({"recipe": "webhooks", "session": ...})`.
 - [Python 3.10+](https://www.python.org/)
 - [Bun](https://bun.sh/)
 - [Agora CLI](https://github.com/AgoraIO/cli) — makes generating an App ID + App Certificate easy
-- [ngrok](https://ngrok.com/) (or any tunnel) — to expose the backend so Agora Console can reach `/ncsNotify`
+- [ngrok](https://ngrok.com/) (or any tunnel) — to expose the backend so Agora can reach `/ncsNotify`
 
 The same commands work on macOS, Linux, and Windows. On macOS/Linux, setup uses
 `python3`; on Windows, it uses the Python launcher (`py`) or `python`. WSL and
@@ -67,7 +74,7 @@ events** timeline is visible immediately and updates over SSE.
 ## Setup: receive Agora NCS callbacks
 
 Webhook events come from Agora's cloud, so the backend must be reachable from the
-internet and registered in the Console.
+internet and registered as a webhook in Agent Studio.
 
 1. **Run the stack and expose the backend.** With `bun run dev` running, tunnel
    the backend port:
@@ -78,31 +85,32 @@ internet and registered in the Console.
 
    Note the public URL ngrok prints, e.g. `https://<ngrok>.ngrok-free.app`.
 
-2. **Register the webhook in Agora Console.** Go to your project →
-   **Notifications** → enable the **Conversational AI** events (Business ID 17),
-   at minimum **agent joined `101`** and **agent left `102`**. Set the webhook
-   (receiver) URL to:
+2. **Create the webhook in Agent Studio.** Select **Webhooks** → **New
+   Webhook**, choose the **Conversational AI Platform** product, and subscribe at
+   minimum to **`1001` Session state changed** (optionally `1002`, `1003`,
+   `1004`, `1101`). Set the receiving URL to:
 
    ```
    https://<ngrok>/ncsNotify
    ```
 
-3. **(Recommended) Enable signature verification.** Copy the Console
-   **secret** into `AGORA_NOTIFICATION_SECRET` in `server/.env.local`. With it
-   set, the receiver requires a matching `Agora-Signature-V2` HMAC-SHA256 header
-   and rejects mismatches with `401`. Without it, the receiver runs in **dev
-   mode** and logs `dev mode: webhook signature unverified`.
+3. **(Recommended) Enable signature verification.** Copy the webhook's
+   **signing secret** into `AGORA_NOTIFICATION_SECRET` in `server/.env.local`.
+   With it set, the receiver requires a matching `Agora-Signature-V2`
+   HMAC-SHA256 header and rejects mismatches with `401`. Without it, the
+   receiver runs in **dev mode** and logs `dev mode: webhook signature unverified`.
 
 4. **Try it.** Start an agent in the web UI, then stop it. Within a few seconds
-   `101` (Agent started) then `102` (Agent stopped) appear in the timeline; rows
-   from your own browser session are highlighted. Use **Clear** to wipe the store.
+   `1001` events such as **Session running** then **Session stopped** appear in
+   the timeline; rows from your own browser session are highlighted. Use
+   **Clear** to wipe the store.
 
 ### Working from a clone
 
 `bun run setup` creates the Python venv and installs web dependencies.
 `bun run dev` brings up both services. You still need Agora credentials in
-`server/.env.local` before an agent can start, and a Console-registered
-`/ncsNotify` URL before webhooks arrive.
+`server/.env.local` before an agent can start, and an Agent Studio webhook
+pointing at `/ncsNotify` before webhooks arrive.
 
 Services:
 
@@ -114,7 +122,7 @@ Services:
 
 Deploy `web` (Next.js) and `server` (a reachable FastAPI backend). Set
 `AGENT_BACKEND_URL` in the web deployment so the Next rewrites reach the backend,
-and register `https://<your-backend>/ncsNotify` in the Agora Console.
+and point an Agent Studio webhook at `https://<your-backend>/ncsNotify`.
 
 A backend-only Docker image exposes **BACKEND-ONLY** (:8000) and defaults
 `WEBHOOKS_DB_PATH=/tmp/webhooks.db` (ephemeral). No separate LLM container is
@@ -126,7 +134,7 @@ needed — OpenAI is Agora-managed.
 | --- | :---: | :---: | --- |
 | `AGORA_APP_ID` | ✅ | — | Agora Console → Project → App ID |
 | `AGORA_APP_CERTIFICATE` | ✅ | — | Agora Console → Project → App Certificate |
-| `AGORA_NOTIFICATION_SECRET` | | — | Optional. NCS secret from Agora Console → Notifications. Enables HMAC-SHA256 signature verification. **Not** an LLM/provider key. |
+| `AGORA_NOTIFICATION_SECRET` | | — | Optional. The webhook's signing secret from Agent Studio → Webhooks. Enables HMAC-SHA256 signature verification. **Not** an LLM/provider key. |
 | `WEBHOOKS_DB_PATH` | | `webhooks.db` | Where received events are stored. Relative paths resolve from `server/`; Docker uses `/tmp/webhooks.db`. |
 | `OPENAI_API_KEY` | | — | Optional — Agora manages the OpenAI key by default (keyless). Set only if your account requires it. |
 | `OPENAI_MODEL` | | `gpt-4o-mini` | OpenAI model |
@@ -153,7 +161,7 @@ Tests run standalone (no Agora cloud needed): `pytest` in `server/`, plus
 
 ```
 Agora ConvoAI Cloud
-  │  agent joined / left  ──NCS callback──▶  POST /ncsNotify  (server/, :8000)
+  │  session events (1001…) ─NCS callback─▶  POST /ncsNotify  (server/, :8000)
   │  (with session label)                       │  verify-if-secret-set (HMAC-SHA256)
   │                                             │  store append-only (SQLite)
   │                                             │  fan-out to SSE subscribers
@@ -161,11 +169,11 @@ Agora ConvoAI Cloud
 Browser (localhost:3000)  ◀──SSE──  GET /webhooks/stream
   │  fetch /api/get_config, /api/startAgent (sessionId), /api/stopAgent
   ▼
-Next.js  ──rewrite──▶  Agent backend  (starts agent with managed OpenAI + with_labels)
+Next.js  ──rewrite──▶  Agent backend  (starts agent with managed OpenAI + labels)
 ```
 
 The agent is a cascading managed-OpenAI pipeline (STT → LLM → TTS) plus
-`with_labels`. No separate `llm/` service. See [ARCHITECTURE.md](./ARCHITECTURE.md).
+session `labels`. No separate `llm/` service. See [ARCHITECTURE.md](./ARCHITECTURE.md).
 
 ## What You Get
 
@@ -185,14 +193,15 @@ The agent is a cascading managed-OpenAI pipeline (STT → LLM → TTS) plus
 1. The browser generates a per-tab `sessionId` and calls `/api/get_config`; the
    backend mints an Agora token.
 2. The browser calls `/api/startAgent` with the `sessionId`; the backend starts
-   the agent and attaches `.with_labels({"recipe": "webhooks", "session": sessionId})`.
-3. Agora's cloud emits NCS notifications (agent joined `101`, agent left `102`)
-   to the Console-registered `/ncsNotify` URL, carrying the labels in the payload.
+   the agent with `labels={"recipe": "webhooks", "session": sessionId}`.
+3. Agora's cloud emits NCS notifications (e.g. `1001` Session running / Session
+   stopped) to the `/ncsNotify` URL of your Agent Studio webhook, echoing the
+   labels in `payload.labels`.
 4. The receiver verifies the signature (if a secret is set), stores the event
    append-only, and publishes it to the in-process SSE hub.
 5. The web client's `EventSource('/api/webhooks/stream')` receives each event and
    appends it to the timeline; rows matching this tab's `sessionId` are highlighted.
-6. `/api/stopAgent` ends the session (producing a `102`); **Clear** /
+6. `/api/stopAgent` ends the session (producing a `1001` Session stopped); **Clear** /
    `POST /webhooks/reset` empties the store.
 
 ## Repo Map
@@ -207,8 +216,8 @@ The agent is a cascading managed-OpenAI pipeline (STT → LLM → TTS) plus
 
 | Problem | Fix |
 | --- | --- |
-| No events appear in the timeline | Confirm the Console **Notifications** webhook URL points at your public `/ncsNotify`, the `101`/`102` events are enabled, and the tunnel (ngrok) is running. |
-| Receiver returns `401` | The configured `AGORA_NOTIFICATION_SECRET` does not match the Console secret, or the `Agora-Signature-V2` header is missing. Re-copy the secret or unset it to run in dev mode. |
+| No events appear in the timeline | Confirm the Agent Studio webhook's receiving URL points at your public `/ncsNotify`, the `1001` event (at least) is subscribed, and the tunnel (ngrok) is running. |
+| Receiver returns `401` | The configured `AGORA_NOTIFICATION_SECRET` does not match the webhook's signing secret in Agent Studio, or the `Agora-Signature-V2` header is missing. Re-copy the secret or unset it to run in dev mode. |
 | Local calls fail under a global proxy (Clash, etc.) | Configure your proxy to send `127.0.0.1`, `localhost`, and RFC-1918 ranges DIRECT. |
 
 ## More Docs

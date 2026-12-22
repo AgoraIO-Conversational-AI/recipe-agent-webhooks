@@ -22,8 +22,8 @@ load_dotenv(os.path.join(_base_dir, '.env'), override=True)
 from fastapi import APIRouter, FastAPI, HTTPException, Query
 from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel
-from agora_agent.agentkit.token import generate_convo_ai_token
-from agent import Agent
+from agora_agent import generate_client_token
+from agent import MAX_CHANNEL_NAME_BYTES, MAX_RTC_UID, Agent
 import webhooks
 
 logger = logging.getLogger("uvicorn.error")
@@ -83,6 +83,8 @@ class StartAgentRequest(BaseModel):
     rtcUid: int
     userUid: int
     sessionId: Optional[str] = None
+    # Accepted for compatibility with older clients. The V3 API has no
+    # output_audio_codec setting, so these parameters are ignored.
     parameters: Optional[Dict[str, Any]] = None
 
 
@@ -108,7 +110,17 @@ async def get_config(
             detail="Service not properly configured. Please check environment variables.",
         )
 
+    if uid is not None and uid > MAX_RTC_UID:
+        raise HTTPException(status_code=400, detail=f"uid must be at most {MAX_RTC_UID}")
+    if channel is not None and len(channel.encode("utf-8")) > MAX_CHANNEL_NAME_BYTES:
+        raise HTTPException(
+            status_code=400,
+            detail=f"channel must be at most {MAX_CHANNEL_NAME_BYTES} bytes",
+        )
+
     try:
+        # Agora RTC accepts uid=0 as "auto assign", but RTM token subjects cannot
+        # use 0. Replace missing, zero, or negative values with a generated UID.
         user_uid = random.randint(1000, 9999999) if uid is None or uid <= 0 else uid
         agent_uid = str(random.randint(10000000, 99999999))
         channel_name = channel or _generate_channel_name()
@@ -116,7 +128,9 @@ async def get_config(
         app_id = os.getenv("AGORA_APP_ID")
         app_certificate = os.getenv("AGORA_APP_CERTIFICATE")
 
-        token = generate_convo_ai_token(
+        # One-hour RTC + RTM token for the client: it can join the channel and read
+        # agent events over RTM, but cannot call the Conversational AI REST API.
+        token = generate_client_token(
             app_id=app_id,
             app_certificate=app_certificate,
             channel_name=channel_name,
@@ -152,16 +166,11 @@ async def start_agent(request: StartAgentRequest):
         )
 
     try:
-        output_audio_codec = None
-        if request.parameters:
-            output_audio_codec = request.parameters.get("output_audio_codec")
-
         result = await agent.start(
             channel_name=request.channelName,
             agent_uid=request.rtcUid,
             user_uid=request.userUid,
             session_id=request.sessionId,
-            output_audio_codec=output_audio_codec,
         )
         return {"code": 0, "msg": "success", "data": result}
     except Exception as e:

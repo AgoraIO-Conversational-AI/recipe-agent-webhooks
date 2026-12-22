@@ -1,4 +1,9 @@
-"""Shared fixtures for the server test suite (standalone: no cloud, no creds)."""
+"""Shared fixtures for the server test suite (standalone: no cloud, no creds).
+
+A deterministic fake env is injected, and python-dotenv is neutralized so a
+developer's real `server/.env.local` cannot override the test env (server.py
+loads it with override=True).
+"""
 import importlib
 import os
 import sys
@@ -18,31 +23,27 @@ FAKE_ENV = {
 @pytest.fixture
 def fake_env(monkeypatch):
     import dotenv
+
     monkeypatch.setattr(dotenv, "load_dotenv", lambda *a, **k: False)
     for key, value in FAKE_ENV.items():
         monkeypatch.setenv(key, value)
+    # Optional settings a developer may have exported must not leak into tests.
+    monkeypatch.delenv("OPENAI_API_KEY", raising=False)
+    monkeypatch.delenv("OPENAI_MODEL", raising=False)
+    monkeypatch.delenv("AGENT_GREETING", raising=False)
     return dict(FAKE_ENV)
 
 
 class FakeAgent:
+    """Stand-in for the real Agent (mirrors scripts/run_fake_server.py)."""
+
     def __init__(self):
         self.started = []
         self.stopped = []
 
-    async def start(
-        self,
-        channel_name,
-        agent_uid,
-        user_uid,
-        session_id=None,
-        output_audio_codec=None,
-    ):
-        self.started.append((channel_name, agent_uid, user_uid))
-        return {
-            "agent_id": f"fake-agent-{agent_uid}",
-            "channel_name": channel_name,
-            "status": "started",
-        }
+    async def start(self, channel_name, agent_uid, user_uid, **kwargs):
+        self.started.append((channel_name, agent_uid, user_uid, kwargs))
+        return {"agent_id": f"fake-agent-{agent_uid}", "channel_name": channel_name, "status": "started"}
 
     async def stop(self, agent_id):
         self.stopped.append(agent_id)
@@ -53,6 +54,7 @@ def server_module(fake_env):
     sys.modules.pop("server", None)
     sys.modules.pop("agent", None)
     import server
+
     importlib.reload(server)
     return server
 
@@ -60,6 +62,7 @@ def server_module(fake_env):
 @pytest.fixture
 def client(server_module):
     from fastapi.testclient import TestClient
+
     fake = FakeAgent()
     server_module.agent = fake
     test_client = TestClient(server_module.app)

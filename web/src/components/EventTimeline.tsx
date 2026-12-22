@@ -17,18 +17,19 @@ export function EventTimeline({ events, ownSession, onClear }: {
       </div>
       {events.length === 0 ? (
         <p className="event-timeline__empty">
-          No events yet. Configure Agora Console → Notifications to POST to <code>/ncsNotify</code>
+          No events yet. Create a webhook in Agent Studio that POSTs to <code>/ncsNotify</code>
           (see README), then start an agent.
         </p>
       ) : (
         <ul>
           {events.map((e) => {
             const mine = ownSession && sessionOf(e) === ownSession
-            const channel = (e.payload?.channelName as string) ?? ''
-            const reason = (e.payload?.leaveReason ?? e.payload?.reason) as string | undefined
+            const transport = (e.payload?.transport ?? {}) as Record<string, unknown>
+            const channel = (transport.channel as string) ?? ''
+            const reason = e.payload?.message as string | undefined
             return (
               <li key={e.id} className={mine ? 'event-row event-row--mine' : 'event-row'}>
-                <span className="event-row__name">{webhookEventName(e.eventType)}</span>
+                <span className="event-row__name">{webhookEventName(e.eventType, e.payload)}</span>
                 {channel && <span className="event-row__channel">{channel}</span>}
                 {reason && <span className="event-row__reason">reason: {reason}</span>}
                 <time>{new Date(e.receivedMs).toLocaleTimeString()}</time>
