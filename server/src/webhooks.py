@@ -1,8 +1,12 @@
 """Agora NCS webhook receiver — server-side notification observability.
 
-Receives Agora Notification Center (NCS) callbacks at POST /ncsNotify, verifies
-the HMAC-SHA256 signature when a secret is configured, stores events append-only
-in SQLite, and streams them to the web over SSE. Zero provider key.
+Receives Agora Notification Center (NCS) callbacks for Conversational AI
+Platform (V3) sessions at POST /ncsNotify, verifies the HMAC-SHA256
+`Agora-Signature-V2` header when a secret is configured, stores events
+append-only in SQLite, and streams them to the web over SSE. Zero provider key.
+
+Envelope: {noticeId, productId, eventType, notifyMs, sid, payload}. Session
+labels passed at start are echoed in `payload.labels`.
 """
 import asyncio
 import hashlib
@@ -114,10 +118,27 @@ def parse_event(body: Dict[str, Any]) -> Dict[str, Any]:
     }
 
 
-_EVENT_NAMES = {101: "Agent started", 102: "Agent stopped"}
+# V3 Platform notification event types (product ID 23). Session events are 10xx,
+# RTC events 11xx and telephony events 12xx.
+SESSION_STATE_CHANGED = 1001
+SESSION_TRANSCRIPTS = 1002
+SESSION_ERRORS = 1003
+TURNS_FINISHED = 1004
+RTC_TOKEN_EXPIRING = 1101
+
+_EVENT_NAMES = {
+    SESSION_STATE_CHANGED: "Session state changed",
+    SESSION_TRANSCRIPTS: "Session transcripts",
+    SESSION_ERRORS: "Session errors",
+    TURNS_FINISHED: "Turns finished",
+    RTC_TOKEN_EXPIRING: "RTC token expiring",
+}
 
 
-def event_display_name(event_type: Optional[int]) -> str:
+def event_display_name(event_type: Optional[int], payload: Optional[Dict[str, Any]] = None) -> str:
+    """Human-readable name; 1001 shows the session status it reports (e.g. "Session running")."""
+    if event_type == SESSION_STATE_CHANGED and payload and payload.get("status"):
+        return f"Session {payload['status']}"
     if event_type in _EVENT_NAMES:
         return _EVENT_NAMES[event_type]
     if event_type is None:

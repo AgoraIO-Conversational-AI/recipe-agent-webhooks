@@ -22,8 +22,8 @@ Next.js  (rewrites /api/* → AGENT_BACKEND_URL)
   ▼
 Agent backend (server/, :8000)
   │  builds session with:
-  │    OpenAI(model=OPENAI_MODEL, system_messages=[friendly assistant])
-  │    .with_labels({"recipe": "webhooks", "session": sessionId})
+  │    Agent(instructions=friendly assistant), OpenAI(model=OPENAI_MODEL)
+  │    create_async_session(labels={"recipe": "webhooks", "session": sessionId})
   ▼
 Agora ConvoAI Cloud
   │  user speech → Deepgram STT (managed, nova-3, en)
@@ -31,7 +31,8 @@ Agora ConvoAI Cloud
   │  reply → MiniMax TTS (managed)
   │
   │  Notification Center Service (NCS) → POST /ncsNotify on the backend:
-  │    101 agent joined, 102 agent left (payload carries the labels)
+  │    1001 session state changed (running / stopped), 1002–1004, 1101
+  │    (payload.labels carries the labels)
   ▼
 NCS receiver (server/src/webhooks.py)
   │  verify-if-secret-set (HMAC-SHA256 over the raw body)
@@ -41,7 +42,8 @@ NCS receiver (server/src/webhooks.py)
 GET /webhooks/stream  ──SSE──▶  Server-side webhook timeline in the web UI
 ```
 
-`POST /api/stopAgent { agentId }` ends the session (producing a `102`).
+`POST /api/stopAgent { agentId }` ends the session (producing a `1001` with
+status `stopped`).
 `POST /api/webhooks/reset` clears the stored events.
 
 ## Why no llm/ service
@@ -54,8 +56,9 @@ env var lets you bring your own account if needed.
 This means:
 - No `llm/` service to expose publicly.
 - The only required credentials are `AGORA_APP_ID` + `AGORA_APP_CERTIFICATE`.
-- The optional `AGORA_NOTIFICATION_SECRET` is an **Agora-side** NCS secret used
-  only to verify callback signatures — it is **not** an LLM/provider key.
+- The optional `AGORA_NOTIFICATION_SECRET` is the **Agora-side** signing secret
+  of the webhook you create in Agent Studio, used only to verify callback
+  signatures — it is **not** an LLM/provider key.
 
 ## The receiver (`server/src/webhooks.py`)
 
@@ -65,18 +68,23 @@ A single self-contained module, mounted via `app.include_router(webhooks.router)
 | --- | --- |
 | `store_event` / `recent_events` / `reset_events` | Append-only SQLite store (`WEBHOOKS_DB_PATH`, default `server/webhooks.db` locally and `/tmp/webhooks.db` in Docker). `recent_events` returns oldest-first for the timeline. |
 | `verify_signature(secret, raw_body, signature_v2)` | Accept if no secret is configured (dev mode); otherwise require a matching `Agora-Signature-V2` HMAC-SHA256 over the raw body. |
-| `parse_event` / `event_display_name` | Normalize the NCS envelope (retain the raw payload verbatim); map `101`→"Agent started", `102`→"Agent stopped". |
+| `parse_event` / `event_display_name` | Normalize the NCS envelope (`{noticeId, productId (23), eventType, notifyMs, sid, payload}`; retain the raw payload verbatim); map `1001`→"Session <status>", `1002`→"Session transcripts", `1003`→"Session errors", `1004`→"Turns finished", `1101`→"RTC token expiring". |
 | `SseHub` | In-process fan-out of received events to connected SSE clients. |
 | `router` | `POST /ncsNotify`, `GET /webhooks/stream`, `POST /webhooks/reset`. |
 
 ## Webhook event surface
 
-NCS callbacks arrive at `/ncsNotify`. The web client subscribes over SSE.
+NCS callbacks (V3 Platform, product ID `23`) arrive at `/ncsNotify` for the
+events you subscribe to in the Agent Studio webhook. The web client subscribes
+over SSE.
 
 | Event type | Display name | What it carries |
 | --- | --- | --- |
-| `101` | Agent started | Channel, labels (`recipe`, `session`) |
-| `102` | Agent stopped | Channel, leave reason (where provided), labels |
+| `1001` | Session `<status>` (e.g. Session running, Session stopped) | `status`, `transport.channel`, `message` (where provided), labels (`recipe`, `session`) |
+| `1002` | Session transcripts | Raw payload retained verbatim |
+| `1003` | Session errors | Raw payload retained verbatim |
+| `1004` | Turns finished | Raw payload retained verbatim |
+| `1101` | RTC token expiring | Raw payload retained verbatim |
 | other | `Event <n>` | Raw payload retained verbatim |
 
 > **Note:** received payloads can contain transcript or error data. The SQLite

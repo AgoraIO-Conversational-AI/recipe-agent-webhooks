@@ -29,3 +29,41 @@ def test_webhooks_routes_are_mounted():
     assert "/ncsNotify" in paths
     assert "/webhooks/stream" in paths
     assert "/webhooks/reset" in paths
+
+
+def _start_wire_body(monkeypatch, **start_kwargs):
+    """Start the real Agent with the SDK transport mocked; return the session request body."""
+    import asyncio
+    import json
+
+    import httpx
+
+    bodies = []
+
+    async def send(self, request, **kwargs):
+        if request.method == "POST" and request.url.path.endswith("/sessions/ephemeral"):
+            bodies.append(json.loads(request.content))
+        return httpx.Response(
+            201, json={"agent_session_id": "session-id", "create_ts": 1, "status": "starting"}, request=request
+        )
+
+    monkeypatch.setattr(httpx.AsyncClient, "send", send)
+    sys.modules.pop("agent", None)
+    import agent
+
+    instance = agent.Agent()
+    asyncio.run(instance.start("ch", 111, 222, **start_kwargs))
+    (body,) = bodies
+    return instance, body
+
+
+def test_session_labels_replace_with_labels(fake_env, monkeypatch):
+    """V3 passes labels on the session; webhook payloads echo them for correlation."""
+    _, body = _start_wire_body(monkeypatch, session_id="tab-123")
+    assert body["labels"] == {"recipe": "webhooks", "session": "tab-123"}
+
+
+def test_session_label_defaults_when_no_session_id(fake_env, monkeypatch):
+    _, body = _start_wire_body(monkeypatch)
+    assert body["labels"]["recipe"] == "webhooks"
+    assert body["labels"]["session"].startswith("agent_ch_111_")

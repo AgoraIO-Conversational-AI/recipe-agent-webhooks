@@ -8,8 +8,9 @@ For coding agents working in `recipe-agent-webhooks`. This repository is the
 - **`server/`** — Python FastAPI agent backend (:8000). Owns Agora token
   generation, agent session lifecycle, and a self-contained NCS webhook receiver
   (`server/src/webhooks.py`). Uses the managed `OpenAI` vendor (Agora-managed,
-  keyless) with a simple system prompt plus `with_labels`. SDK:
-  `agora-agents>=2.3.0` (`import agora_agent`).
+  keyless) with simple agent `instructions` plus session `labels`. SDK:
+  `agora-agents==3.0.0b1` (`import agora_agent`), which calls the V3 Platform
+  API (`https://agents.api.agora.io`).
 - **`web/`** — Next.js 16 / React 19 / TypeScript frontend (:3000). The
   net-new work is here: a Server-Sent-Events subscription and the webhook
   `EventTimeline`.
@@ -20,7 +21,9 @@ For coding agents working in `recipe-agent-webhooks`. This repository is the
 ## Pipeline
 
 `DeepgramSTT(nova-3, en)` → `OpenAI` (Agora-managed, keyless) → `MiniMaxTTS`,
-plus `.with_labels({"recipe": "webhooks", "session": ...})` for correlation.
+plus `labels={"recipe": "webhooks", "session": ...}` passed to
+`create_async_session` for correlation. Labels are echoed in notification
+`payload.labels`.
 
 ## The receiver (`server/src/webhooks.py`)
 
@@ -30,8 +33,10 @@ A single module mounted with `app.include_router(webhooks.router)`:
   `/tmp/webhooks.db` in Docker; `recent_events` is oldest-first).
 - `verify_signature(secret, raw_body, signature_v2)` — accept if no secret is set
   (dev mode); otherwise require a matching `Agora-Signature-V2` HMAC-SHA256.
-- `parse_event` / `event_display_name` — normalize the NCS envelope; `101`/`102`
-  → "Agent started"/"Agent stopped".
+- `parse_event` / `event_display_name` — normalize the NCS envelope
+  (`{noticeId, productId (23), eventType, notifyMs, sid, payload}`); `1001` →
+  "Session <status>" (e.g. "Session running"), `1002` "Session transcripts",
+  `1003` "Session errors", `1004` "Turns finished", `1101` "RTC token expiring".
 - `SseHub` — in-process fan-out to SSE clients.
 - `router` — `POST /ncsNotify`, `GET /webhooks/stream`, `POST /webhooks/reset`.
 
@@ -49,10 +54,10 @@ A single module mounted with `app.include_router(webhooks.router)`:
 - **Local:** `bun run dev` starts `server` (:8000) and `web` (:3000).
   The web app calls `/api/*`; Next rewrites to
   `AGENT_BACKEND_URL=http://localhost:8000`. To receive real callbacks, tunnel
-  the backend (`ngrok http 8000`) and register `https://<ngrok>/ncsNotify` in the
-  Agora Console → Notifications.
+  the backend (`ngrok http 8000`) and create a webhook in Agent Studio with
+  `https://<ngrok>/ncsNotify` as the receiving URL.
 - **Deploy:** deploy `web` (Next) + `server` (reachable FastAPI).
-  Set `AGENT_BACKEND_URL` in the web deployment; register `/ncsNotify` in Console.
+  Set `AGENT_BACKEND_URL` in the web deployment; point an Agent Studio webhook at `/ncsNotify`.
 
 ## Env vars
 
@@ -60,7 +65,7 @@ A single module mounted with `app.include_router(webhooks.router)`:
 |---|---|---|
 | `AGORA_APP_ID` | — | required |
 | `AGORA_APP_CERTIFICATE` | — | required |
-| `AGORA_NOTIFICATION_SECRET` | — | optional — Agora-side NCS secret; enables signature verification. NOT an LLM key |
+| `AGORA_NOTIFICATION_SECRET` | — | optional — the Agent Studio webhook's signing secret; enables signature verification. NOT an LLM key |
 | `WEBHOOKS_DB_PATH` | `webhooks.db` | optional — SQLite store path; Docker uses `/tmp/webhooks.db` |
 | `OPENAI_MODEL` | `gpt-4o-mini` | OpenAI model |
 | `OPENAI_API_KEY` | — | optional — BYO only if your account requires it |
@@ -70,7 +75,7 @@ A single module mounted with `app.include_router(webhooks.router)`:
 - Keep the web client calling `/api/*`; hide backend placement behind Next rewrites.
 - Keep token generation, the App Certificate, and the NCS secret in `server/`.
 - `OPENAI_API_KEY` is optional: Agora manages the OpenAI key by default (keyless).
-- This is a cascading managed-OpenAI agent (STT → LLM → TTS) plus `with_labels`.
+- This is a cascading managed-OpenAI agent (STT → LLM → TTS) plus session `labels`.
 - The receiver verifies-if-secret-set; never require a secret to run locally.
 
 ## Anti-patterns
